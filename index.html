@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chrysanthemum Bouquet | Esc للخروج</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #070a1f; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const BG = "#070a1f";
+const STAGES = 22;
+
+function ring(start, deg, r, y, size) {
+  const a = deg * Math.PI / 180;
+  return [start, [r * Math.sin(a), y, r * Math.cos(a)], size];
+}
+const FLOWERS = [
+  [[0, 290], [0, 205, 0], 76],
+  ring([-300, 250], 0, 140, 110, 76),
+  ring([310, 230], 72, 140, 110, 72),
+  ring([-330, -40], 144, 140, 110, 74),
+  ring([320, -60], 216, 140, 110, 74),
+  ring([-110, 90], 288, 140, 110, 72),
+  ring([-220, -240], 45, 122, 5, 70),
+  ring([230, -250], 165, 122, 5, 70),
+  ring([120, -90], 285, 122, 5, 70),
+];
+let CENTER = [0, 50];
+const KNOT = [0, -105, 0];
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const smooth = x => { x = clamp(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+function mix(c1, c2, t) {
+  t = clamp(t);
+  let out = "#";
+  for (const i of [1, 3, 5]) {
+    const x = parseInt(c1.substr(i, 2), 16), y = parseInt(c2.substr(i, 2), 16);
+    out += Math.trunc(x + (y - x) * t).toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function turn(x, z, deg) {
+  const a = deg * Math.PI / 180;
+  return [x * Math.cos(a) + z * Math.sin(a), z * Math.cos(a) - x * Math.sin(a)];
+}
+function project(p, theta, s) {
+  const [x, z] = turn(p[0], p[2], theta);
+  const k = 900 / (900 - z);
+  const y = p[1] - .22 * z;
+  return [x * k * s, (50 + (y - 50) * k) * s, z];
+}
+function bezier(p0, p1, p2, t) {
+  const u = 1 - t;
+  return [0, 1].map(i => u * u * p0[i] + 2 * u * t * p1[i] + t * t * p2[i]);
+}
+
+// نفس مولّد random.Random(seed) في بايثون (Mersenne Twister) حتى تطلع البتلات مطابقة
+function pyRandom(seed) {
+  const mt = new Uint32Array(624);
+  const prev = i => mt[i - 1] ^ (mt[i - 1] >>> 30);
+  mt[0] = 19650218;
+  for (let i = 1; i < 624; i++) mt[i] = Math.imul(1812433253, prev(i)) + i;
+  let i = 1;
+  const next = () => { if (++i >= 624) { mt[0] = mt[623]; i = 1; } };
+  for (let k = 0; k < 624; k++) { mt[i] = (mt[i] ^ Math.imul(prev(i), 1664525)) + seed; next(); }
+  for (let k = 0; k < 623; k++) { mt[i] = (mt[i] ^ Math.imul(prev(i), 1566083941)) - i; next(); }
+  mt[0] = 0x80000000;
+  let idx = 624;
+  function int32() {
+    if (idx >= 624) {
+      for (let k = 0; k < 624; k++) {
+        const y = (mt[k] & 0x80000000) | (mt[(k + 1) % 624] & 0x7fffffff);
+        mt[k] = mt[(k + 397) % 624] ^ (y >>> 1) ^ (y & 1 ? 0x9908b0df : 0);
+      }
+      idx = 0;
+    }
+    let y = mt[idx++];
+    y ^= y >>> 11;
+    y ^= (y << 7) & 0x9d2c5680;
+    y ^= (y << 15) & 0xefc60000;
+    y ^= y >>> 18;
+    return y >>> 0;
+  }
+  const random = () => ((int32() >>> 5) * 67108864 + (int32() >>> 6)) / 9007199254740992;
+  return { uniform: (a, b) => a + (b - a) * random() };
+}
+
+// ---------------- الشاشة: نفس إحداثيات turtle (المركز 0,0 و y لأعلى)
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const W = innerWidth, H = innerHeight, DPR = devicePixelRatio || 1;
+canvas.width = W * DPR;
+canvas.height = H * DPR;
+const S = Math.min(W / 900, H / 820);
+CENTER = [0, 50 * S];
+
+function path(points) {
+  ctx.beginPath();
+  ctx.moveTo(points[0][0], -points[0][1]);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], -points[i][1]);
+}
+function dot(x, y, d, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, -y, d / 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+function shapePoly(points, fill, edge) {
+  path(points);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = edge;
+  ctx.stroke();
+}
+
+// ---------------- الزهرة
+function petal(angle, inner, length, width, bend) {
+  const ca = Math.cos(angle), sa = Math.sin(angle);
+  const left = [], right = [];
+  for (const t of [0, .25, .5, .72, .9]) {
+    const along = inner + length * t;
+    const side = bend * length * t * t;
+    const w = width * (0.25 + Math.sin(Math.PI * t) ** 0.8) * 0.8;
+    for (const [edge, sign] of [[left, 1], [right, -1]]) {
+      const s = side + sign * w;
+      edge.push([along * ca - s * sa, along * sa + s * ca]);
+    }
+  }
+  const a = inner + length, s = bend * length;
+  return [...left, [a * ca - s * sa, a * sa + s * ca], ...right.reverse()];
+}
+const disc = (x, y, r, n) => Array.from({ length: n }, (_, i) =>
+  [x + r * Math.cos(2 * Math.PI * i / n), y + r * Math.sin(2 * Math.PI * i / n)]);
+
+class Flower {
+  constructor(index, [start, home, radius]) {
+    this.home = home;
+    this.start = [start[0] * S, start[1] * S];
+    this.radius = radius * S;
+    this.stage = 0;
+    this.pos = this.start;
+    this.depth = index * .001;
+    this.matrix = [1, 0, 0, 1];
+    this.shapes = Array.from({ length: STAGES }, (_, k) => this.makeShape(index, (k + 1) / STAGES, 0));
+    this.far = this.makeShape(index, 1, .35);
+  }
+  makeShape(index, p, dim) {
+    const rnd = pyRandom(index * 97 + 5);
+    const R = this.radius;
+    const shape = [];
+    const add = (poly, color, edge) =>
+      shape.push([poly, mix(color, BG, dim), mix(edge || color, BG, dim)]);
+    const layers = [[28, 1.0, .062, "#7f8ab5", "#e9edfb"],
+                    [24, .82, .064, "#a3acd0", "#ffffff"],
+                    [18, .62, .070, "#c3c6dc", "#ffffff"],
+                    [13, .42, .074, "#e0cc7a", "#fff8c4"]];
+    layers.forEach(([count, length, width, shade, lit], li) => {
+      const local = clamp(p * 1.9 - li * .2);
+      const drop = -R * .07 * (3 - li) / 3;
+      for (let j = 0; j < count; j++) {
+        const a = 2 * Math.PI * j / count + li * .13 + rnd.uniform(-.06, .06);
+        const ln = R * length * rnd.uniform(.86, 1.06);
+        const bend = rnd.uniform(.04, .2);
+        const grow = smooth(local * 1.7 - j / count * .7);
+        const light = .5 + .5 * (-.5 * Math.cos(a) + .85 * Math.sin(a));
+        const color = mix(shade, lit, light * .85 + rnd.uniform(0, .15));
+        const poly = petal(a, R * .08, Math.max(.1, ln * grow), R * width * grow,
+                           bend + (1 - grow) * .7);
+        add(poly.map(([x, y]) => [x, y + drop]), color, mix(color, "#ffffff", .5));
+      }
+    });
+    const c = smooth(p * 1.6 - .5);
+    add(disc(R * .03, -R * .05, R * .29 * c, 18), "#8a6a20");
+    for (let k = 0; k < 5; k++)
+      add(disc(-R * .022 * k * c, R * .028 * k * c, R * (.27 - .045 * k) * c, 16),
+          mix("#c97f00", "#ffe45c", k / 4));
+    for (let k = 0; k < 26; k++) {
+      const d = R * .25 * Math.sqrt((k + .5) / 26);
+      const x = d * Math.cos(k * 2.39996), y = d * Math.sin(k * 2.39996);
+      const light = clamp(.5 + (-.5 * x + .85 * y) / (R * .4));
+      add(disc(x * c, y * c, R * .026 * c, 6), mix("#d18a00", "#fff59a", light));
+    }
+    return shape;
+  }
+  bloom(p) { this.stage = Math.ceil(clamp(p) * STAGES); }
+  orient(normal, roll, size) {
+    let [nx, ny, nz] = normal;
+    let L = Math.hypot(nx, ny, nz);
+    nx /= L; ny /= L; nz = Math.max(nz / L, .38);
+    L = Math.hypot(nx, ny, nz);
+    nx /= L; ny /= L; nz /= L;
+    const h = Math.hypot(nx, nz);
+    const ux = nz / h, uz = -nx / h;
+    const vx = ny * uz, vy = nz * ux - nx * uz;
+    const c = Math.cos(roll), s = Math.sin(roll);
+    this.matrix = [size * (ux * c + vx * s), size * (vx * c - ux * s),
+                   size * vy * s, size * vy * c];
+  }
+  draw(far) {
+    const [a, b, c, d] = this.matrix, [px, py] = this.pos;
+    for (const [poly, fill, edge] of far ? this.far : this.shapes[this.stage - 1])
+      shapePoly(poly.map(([x, y]) => [px + a * x + b * y, py + c * x + d * y]), fill, edge);
+  }
+}
+
+// ---------------- السيقان والأوراق
+function line(points, width, color) {
+  path(points);
+  ctx.lineWidth = Math.max(1, width * S);
+  ctx.strokeStyle = color;
+  ctx.stroke();
+}
+function fillShape(points, color, edge) {
+  path(points);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = edge;
+  ctx.stroke();
+}
+function stem(p0, p1, p2, upto, theta) {
+  const pts = [];
+  for (let i = 0; i < 11; i++) {
+    const t = upto * i / 10;
+    pts.push(project(p0.map((a, k) => (1 - t) ** 2 * a + 2 * (1 - t) * t * p1[k] + t * t * p2[k]), theta, S));
+  }
+  const near = clamp(.5 + pts[10][2] / 260);
+  const color = mix("#123d2b", "#4f9d5d", near);
+  line(pts, 7, color);
+  line(pts.map(([x, y]) => [x - 1.5 * S, y]), 2, mix(color, "#c8f5b8", .45));
+}
+function leaf(deg, length, rise, theta) {
+  const a = deg * Math.PI / 180;
+  const dx = Math.sin(a), dz = Math.cos(a);
+  const point = (t, side) => {
+    const w = Math.sin(Math.PI * t) * length * .2 * side;
+    const d = length * t;
+    const y = -40 + rise * t - 50 * t * t;
+    return project([dx * d + dz * w, y, dz * d - dx * w], theta, S);
+  };
+  const near = clamp(.5 + turn(dx, dz, theta)[1] / 2);
+  for (const [side, extra] of [[1, 0], [-1, .16]]) {
+    const pts = Array.from({ length: 9 }, (_, i) => point(i / 8, side));
+    pts.push(point(1, 0), point(0, 0));
+    const color = mix(mix("#10402c", "#3d9157", near), "#000000", extra);
+    fillShape(pts, color, mix(color, "#b8f5b0", .25));
+  }
+}
+function ribbon(size) {
+  const x = 0, y = -105 * S, k = size * S;
+  for (const dx of [-1, 1]) {
+    line([[x, y], [x + dx * 24 * k, y - 34 * k], [x + dx * 34 * k, y - 88 * k]], 7, "#e86f9b");
+    const pts = [];
+    for (let i = 0; i < 21; i++) {
+      const a = Math.PI * i / 20;
+      const r = 52 * k * Math.sin(a);
+      const b = (a - Math.PI / 2) * .65;
+      pts.push([x + dx * r * Math.cos(b), y + r * Math.sin(b)]);
+    }
+    fillShape(pts, "#f48fb1", "#ffd0e0");
+  }
+  dot(x, y, Math.max(1, Math.trunc(17 * k)), "#ffc4da");
+}
+
+const flowers = FLOWERS.map((spec, i) => new Flower(i, spec));
+
+function greenery(g, theta) {
+  if (g <= 0) return;
+  const items = [20, 80, 140, 200, 260, 320].map(d => {
+    const a = d * Math.PI / 180;
+    return { z: turn(Math.sin(a), Math.cos(a), theta)[1] * 100, leaf: d };
+  });
+  flowers.forEach((f, i) => {
+    const [x, y, z] = f.home;
+    const end = [(4 - i) * 14, -225 - (i % 3) * 14, (i % 3 - 1) * 22];
+    items.push({ z: turn(x, z, theta)[1], head: [x, y, z], end });
+  });
+  items.sort((a, b) => a.z - b.z);
+  for (const { leaf: d, head, end } of items) {
+    if (d !== undefined) leaf(d, 190 * g, 90, theta);
+    else {
+      stem(end, [end[0] / 2, -165, end[2] / 2], KNOT, g, theta);
+      stem(KNOT, [head[0] * .2, (head[1] - 105) / 2, head[2] * .2], head, g, theta);
+    }
+  }
+  if (g > .6) ribbon(smooth((g - .6) / .4));
+}
+
+// ---------------- الخلفية واللمعان والنص
+const uniform = (a, b) => a + Math.random() * (b - a);
+const choice = list => list[Math.floor(Math.random() * list.length)];
+
+const sky = Array.from({ length: 170 }, () => [
+  uniform(-W / 2, W / 2), uniform(-H / 2, H / 2),
+  choice([2, 2, 2, 3, 4]), mix(BG, "#cfd8ff", uniform(.2, .8))]);
+
+const STAR = [[0, 8], [1.6, 1.6], [8, 0], [1.6, -1.6], [0, -8], [-1.6, -1.6], [-8, 0], [-1.6, 1.6]];
+const sparks = Array.from({ length: 65 }, () => ({
+  radius: uniform(190, 370) * S,
+  angle: uniform(0, 360),
+  speed: uniform(4, 16),
+  phase: uniform(0, 6.3),
+  color: choice(["#fff6c2", "#ffd1e6", "#d9c8ff", "#ffffff"]),
+  size: uniform(.35, 1.0) * S,
+}));
+function drawSpark(k, t, strength) {
+  const a = (k.angle + k.speed * t) * Math.PI / 180;
+  const r = k.radius + 12 * Math.sin(t * .8 + k.phase);
+  const glow = (.5 + .5 * Math.sin(t * 2.6 + k.phase)) ** 2;
+  const color = mix(BG, k.color, strength * (.15 + .85 * glow));
+  const size = Math.max(.05, k.size * (.4 + glow));
+  const x = CENTER[0] + r * Math.cos(a), y = CENTER[1] + r * Math.sin(a) * .85;
+  shapePoly(STAR.map(([px, py]) => [x + px * size, y + py * size]), color, color);
+}
+function drawGlow(strength) {
+  for (let i = 0; i < 18; i++) {
+    const k = i / 17;
+    dot(CENTER[0], CENTER[1], Math.trunc((660 - 500 * k) * S), mix(BG, "#3d2457", strength * k ** 1.3));
+  }
+}
+function drawText(level) {
+  // حجم الخط في turtle بالنقاط (pt)
+  ctx.font = `italic ${Math.max(12, Math.trunc(34 * S))}pt "Segoe Script", "Snell Roundhand", "URW Chancery L", cursive`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  for (const [dx, dy, a] of [[-3, 0, .25], [3, 0, .25], [0, 3, .25], [0, -3, .25], [0, 0, 1]]) {
+    ctx.fillStyle = mix(BG, a < 1 ? "#ff9fc8" : "#fff4fa", level * a * (a < 1 ? 1 : level));
+    ctx.fillText("For You 🌼", dx, -(-370 * S + dy));
+  }
+}
+
+// ---------------- المشهد
+const order = flowers.map((_, i) => i);
+for (let i = order.length - 1; i > 0; i--) {
+  const j = Math.floor(Math.random() * (i + 1));
+  [order[i], order[j]] = [order[j], order[i]];
+}
+let theta = 0, glowStrength = 0, start = null, last = 0, raf = 0;
+
+function animate(t, dt) {
+  const gatherAt = flowers.length * .6 + 2.2;
+  const spinAt = gatherAt + 4.5;
+  const g = smooth((t - gatherAt) / 4.5);
+
+  order.forEach((i, slot) => {
+    const p = (t - .5 - slot * .6) / 1.7;
+    if (p > 0) flowers[i].bloom(p);
+  });
+  if (t >= spinAt) {
+    const u = t - spinAt;
+    const speed = 30 * smooth(u / 4) - 20 * smooth((u - 4) / 3.5);
+    theta = (theta + speed * dt) % 360;
+  }
+  flowers.forEach((f, i) => {
+    const [hx, hy, hz] = f.home;
+    const [x, y, z] = project(f.home, theta, S);
+    const [nx, nz] = turn(hx, hz, theta);
+    const wave = Math.sin(t * 1.3 + i);
+    const flat = [.35 * Math.sin(t * .9 + i * 2), .25 * wave, 1];
+    const out = [nx / 150, (hy - 40) / 150, nz / 150 + .35];
+    const normal = flat.map((a, k) => a + (out[k] - a) * g);
+    const [sx, sy] = f.start;
+    const mid = [(sx + x) / 2 - (y - sy) * .3, (sy + y) / 2 + (x - sx) * .3];
+    f.pos = bezier(f.start, mid, [x, y], g);
+    const roll = g > 0 ? 2 * Math.PI * (1 - g) * (i % 2 ? 1 : -1) : .07 * wave;
+    f.orient(normal, roll, 1 + (900 / (900 - z) - 1) * g);
+    f.depth = z * g + i * .001;
+  });
+
+  // ترتيب الطبقات: النجوم، التوهج، النص، السيقان، الأزهار، البريق
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, W, H);
+  ctx.translate(W / 2, H / 2);
+  ctx.lineCap = ctx.lineJoin = "round";
+  for (const [x, y, d, color] of sky) dot(x, y, d, color);
+  if (t < spinAt + .2) glowStrength = g;
+  drawGlow(glowStrength);
+  const level = smooth((t - spinAt - 1.5) / 3);
+  if (level > 0) drawText(level);
+  greenery(smooth((t - gatherAt - 1.2) / 3.3), theta);
+  for (const f of [...flowers].sort((a, b) => a.depth - b.depth))
+    if (f.stage) f.draw(g > .9 && f.depth < -60);
+  const shine = smooth((t - spinAt + 1) / 3);
+  if (shine > 0) for (const k of sparks) drawSpark(k, t, shine);
+}
+
+function tick(now) {
+  now /= 1000;
+  if (start === null) start = last = now;
+  const dt = Math.min(.05, now - last);
+  last = now;
+  animate(now - start, dt);
+  raf = requestAnimationFrame(tick);
+}
+raf = requestAnimationFrame(tick);
+
+addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  cancelAnimationFrame(raf);
+  canvas.remove();
+  window.close();
+});
+</script>
+</body>
+</html>
